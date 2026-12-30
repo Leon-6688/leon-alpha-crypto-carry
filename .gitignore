@@ -1,0 +1,6 @@
+.env
+*.key
+credentials*.json
+bot-state.json
+bot.log
+__pycache__/

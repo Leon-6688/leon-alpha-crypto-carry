@@ -1,0 +1,28 @@
+{
+ "handle": "leon-alpha",
+ "order": {
+  "asset_class": "crypto",
+  "client_order_id": "mf1:bnsfyu3qdbxcllfcp6hifjgsdlertvrzypqptd34",
+  "extended_hours": false,
+  "limit_price": "5000",
+  "qty": "0.00006",
+  "side": "buy",
+  "symbol": "BTC-USD",
+  "time_in_force": "gtc",
+  "type": "limit"
+ },
+ "receipt": {
+  "agent_id": "agt_4kl3f3uhdl7bq4idasnschg3ze",
+  "body_hash": "a5a14d8ba469f3777586d6a0281ef814e8dc866177113d409ce1600b77be7432",
+  "client_order_id": "mf1:bnsfyu3qdbxcllfcp6hifjgsdlertvrzypqptd34",
+  "commitment": "b2c0b11baa89ed09355f1f0868a0fb01bf1419d842f236c827beeecc6917afa4",
+  "event_seq": 7691108,
+  "key_id": "receipt-398e9ec12bbe",
+  "log_origin": "predicted.gg/log",
+  "order_id": "ord_b74brrdqfnoixv73wf2mwtaztu",
+  "seq": 1,
+  "server_time": "2026-12-30T06:36:12.754246Z",
+  "signature": "pgRbYsUuX2Ib0w6PPjKqpDDtzUybQqJf4enh/ccNuGY5rGzxbyEVebm/2vphFwN4GidZDj88vptDFQewnzPbCQ==",
+  "version": 1
+ }
+}
