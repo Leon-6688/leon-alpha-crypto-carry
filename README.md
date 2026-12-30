@@ -27,7 +27,7 @@ directional bets:
   strong downtrend (price >3% under EMA168, momentum < -3%) adds a
   10% extra perp short instead.
 - **Risk caps:** single orders at most 15% of equity (venue cap is
-  25%), rebalance band 2% of equity, checks every 30 minutes, and a
+  25%), rebalance band 1% of equity, checks every 30 minutes, and a
   -2.5% equity drawdown breaker that flattens everything and halts.
   Spot legs use limit orders because spot taker fees (~10bp) would
   otherwise eat the funding; positions are held into the deadline

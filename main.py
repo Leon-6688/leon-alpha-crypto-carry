@@ -10,7 +10,7 @@ Strategy (paper trading, no real money):
   extra perp short instead. The race is scored by annualized MPPM
   (gamma=10), which punishes variance hard, so sizing stays modest:
   carry notional at most 45% of equity per side, single orders at most
-  15% of equity, rebalance band 2% of equity, and a -2.5% equity
+  15% of equity, rebalance band 1% of equity, and a -2.5% equity
   drawdown breaker that flattens everything and halts. Spot legs use
   limit orders (maker fees); positions are held into the deadline
   snapshot with the tilt switched off for the final hours.
@@ -55,7 +55,7 @@ ASSETS = [
 FUNDING_MIN_APR = 0.03      # carry at full weight above this funding APR
 TILT_LONG = 0.15            # extra net long spot BTC in an uptrend
 TILT_SHORT = 0.10           # extra perp short in a strong downtrend
-BAND = 0.02                 # rebalance when a leg is off target by >2% eq
+BAND = 0.01                 # rebalance when a leg is off target by >1% eq
 ORDER_MAX = 0.15            # single order cap, fraction of equity
 MIN_NOTIONAL = 500.0        # ignore dust adjustments below $500
 DD_BREAK = 0.025            # flatten + halt at -2.5% from start equity
