@@ -10,9 +10,10 @@ Strategy (paper trading, no real money):
   extra perp short instead. The race is scored by annualized MPPM
   (gamma=10), which punishes variance hard, so sizing stays modest:
   carry notional at most 45% of equity per side, single orders at most
-  15% of equity, rebalance band 3% of equity, and a -2.5% equity
-  drawdown breaker that flattens everything and halts. All positions
-  are flattened ahead of the race deadline.
+  15% of equity, rebalance band 2% of equity, and a -2.5% equity
+  drawdown breaker that flattens everything and halts. Spot legs use
+  limit orders (maker fees); positions are held into the deadline
+  snapshot with the tilt switched off for the final hours.
 
 Modes:
   python3 main.py            sandbox/entry mode: copy PREDICTED.json to
@@ -47,25 +48,31 @@ HYPERLIQUID = "https://api.hyperliquid.xyz/info"
 # symbol plan: carry weight is fraction of equity held on each side
 ASSETS = [
     {"name": "BTC", "spot": "BTC-USD", "perp": "BTC-PERP.HYPERLIQUID",
-     "kraken": "XBTUSD", "carry_w": 0.30, "qty_dp": 6},
+     "kraken": "XBTUSD", "carry_w": 0.30, "qty_dp": 5, "price_inc": 0.1},
     {"name": "ETH", "spot": "ETH-USD", "perp": "ETH-PERP.HYPERLIQUID",
-     "kraken": "ETHUSD", "carry_w": 0.15, "qty_dp": 4},
+     "kraken": "ETHUSD", "carry_w": 0.15, "qty_dp": 4, "price_inc": 0.01},
 ]
 FUNDING_MIN_APR = 0.03      # carry at full weight above this funding APR
 TILT_LONG = 0.15            # extra net long spot BTC in an uptrend
 TILT_SHORT = 0.10           # extra perp short in a strong downtrend
-BAND = 0.03                 # rebalance when a leg is off target by >3% eq
+BAND = 0.02                 # rebalance when a leg is off target by >2% eq
 ORDER_MAX = 0.15            # single order cap, fraction of equity
 MIN_NOTIONAL = 500.0        # ignore dust adjustments below $500
 DD_BREAK = 0.025            # flatten + halt at -2.5% from start equity
-FLATTEN_AT = 1799091000     # 2027-01-04T19:30:00Z, ahead of race deadline
+TILT_OFF_AT = 1799078040    # 2027-01-04T15:54:00Z: carry only into deadline
+# Spot taker fees (~10bp) would eat the funding, so spot legs use limit
+# orders priced 2bp through the last Kraken close; perp legs use market
+# orders (~4.5bp) for hedge certainty. Positions are held into the
+# deadline snapshot rather than flattened, saving the exit fees; only
+# the drawdown breaker forces a market flatten.
 
 
-def http_json(url, payload=None, headers=None, tries=4, timeout=25):
+def http_json(url, payload=None, headers=None, tries=4, timeout=25,
+              method=None):
     """JSON over HTTP with retries; venue drops connections occasionally."""
     data = json.dumps(payload).encode() if payload is not None else None
     for attempt in range(tries):
-        req = urllib.request.Request(url, data=data, headers={
+        req = urllib.request.Request(url, data=data, method=method, headers={
             "Content-Type": "application/json",
             "User-Agent": "leon-alpha-carry-bot/1.0",
             **(headers or {})})
@@ -171,7 +178,8 @@ def log(record):
     print(line, flush=True)
 
 
-def plan_targets(equity, funding, closes_by_asset, flatten, positions):
+def plan_targets(equity, funding, closes_by_asset, flatten, positions,
+                 tilt_allowed=True):
     """Target signed USD per symbol: spot long positive, perp short negative."""
     targets = {}
     for asset in ASSETS:
@@ -189,7 +197,7 @@ def plan_targets(equity, funding, closes_by_asset, flatten, positions):
             w = asset["carry_w"] / 2
         targets[asset["spot"]] = w * equity
         targets[asset["perp"]] = -w * equity
-    if not flatten:
+    if not flatten and tilt_allowed:
         up, strong_down = trend_state(closes_by_asset["BTC"])
         if up:
             targets["BTC-USD"] += TILT_LONG * equity
@@ -208,11 +216,15 @@ def current_positions():
     return out
 
 
-def build_orders(equity, targets, positions, prices):
-    """Diff targets vs holdings into capped market orders."""
+def build_orders(equity, targets, positions, prices, market_all=False):
+    """Diff targets vs holdings into capped orders. Spot legs are limit
+    orders 2bp through the last close (maker fees); perp legs and any
+    forced flatten are market orders."""
     orders = []
     dp = {a["spot"]: a["qty_dp"] for a in ASSETS}
     dp.update({a["perp"]: a["qty_dp"] for a in ASSETS})
+    inc = {a["spot"]: a["price_inc"] for a in ASSETS}
+    spot = {a["spot"] for a in ASSETS}
     for idx, (symbol, target_usd) in enumerate(sorted(targets.items())):
         qty_have, _mark, usd_have, qty_str = positions.get(
             symbol, (0.0, prices[symbol], 0.0, "0"))
@@ -239,10 +251,36 @@ def build_orders(equity, targets, positions, prices):
             qty_str_out = str(abs(float(qty_str)))  # exact holding, full exit
         else:
             qty_str_out = f"{qty:.{dp[symbol]}f}".rstrip("0").rstrip(".")
-        orders.append({"symbol": symbol, "side": side, "qty": qty_str_out,
-                       "position_effect": effect, "idx": idx,
-                       "notional": round(notional, 2)})
+        order = {"symbol": symbol, "side": side, "qty": qty_str_out,
+                 "position_effect": effect, "idx": idx,
+                 "notional": round(notional, 2), "type": "market"}
+        if symbol in spot and not market_all:
+            px = prices[symbol] * (0.9998 if side == "buy" else 1.0002)
+            px = round(px / inc[symbol]) * inc[symbol]
+            order["type"] = "limit"
+            order["limit_price"] = f"{px:.2f}".rstrip("0").rstrip(".")
+        orders.append(order)
     return orders
+
+
+def cancel_stale_limits():
+    """Cancel our own resting race limit orders from earlier slots so a
+    fresh diff is computed against fills only. The mf1: bind order is
+    never touched."""
+    try:
+        items = venue("/v1/orders").get("items", [])
+    except Exception:
+        return
+    for o in items:
+        if o.get("status") in ("accepted", "open", "partially_filled") \
+                and o.get("type") == "limit" \
+                and str(o.get("client_order_id", "")).startswith("mf1."):
+            try:
+                http_json(VENUE + f"/v1/orders/{o['id']}", None,
+                          {"Authorization": "Bearer " + api_key()},
+                          tries=2, method="DELETE")
+            except Exception:
+                pass
 
 
 def run_iteration(dry_run=False):
@@ -252,19 +290,22 @@ def run_iteration(dry_run=False):
     if state["start_equity"] is None:
         state["start_equity"] = equity
     now = int(time.time())
-    flatten = state["halted"] or now >= FLATTEN_AT
     if equity < state["start_equity"] * (1 - DD_BREAK):
         state["halted"] = True
-        flatten = True
+    flatten = state["halted"]
     closes = {a["name"]: kraken_closes(a["kraken"]) for a in ASSETS}
     prices = {}
     for a in ASSETS:
         prices[a["spot"]] = closes[a["name"]][-1]
         prices[a["perp"]] = closes[a["name"]][-1]
     funding = funding_apr()
+    if not dry_run:
+        cancel_stale_limits()
     positions = current_positions()
-    targets = plan_targets(equity, funding, closes, flatten, positions)
-    orders = build_orders(equity, targets, positions, prices)
+    targets = plan_targets(equity, funding, closes, flatten, positions,
+                           tilt_allowed=now < TILT_OFF_AT)
+    orders = build_orders(equity, targets, positions, prices,
+                          market_all=flatten)
     commit8 = os.environ.get("COMMIT8", "dryrun00")
     slot = now // 1800  # 30-minute slot; retries reuse ids and are safe
     log({"event": "iteration", "equity": equity, "funding_apr": funding,
@@ -278,9 +319,11 @@ def run_iteration(dry_run=False):
     for o in orders:
         body = {"client_order_id": f"mf1.{commit8}.{slot}{o['idx']}",
                 "symbol": o["symbol"], "asset_class": "crypto",
-                "side": o["side"], "qty": o["qty"], "type": "market",
+                "side": o["side"], "qty": o["qty"], "type": o["type"],
                 "time_in_force": "gtc",
                 "position_effect": o["position_effect"]}
+        if o["type"] == "limit":
+            body["limit_price"] = o["limit_price"]
         try:
             resp = venue("/v1/orders", body)
             order = resp.get("order", {})
